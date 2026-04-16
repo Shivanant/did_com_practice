@@ -1,0 +1,3 @@
+D:/Ajna/practice_agent__ffi/cpp_skeleton/build/CMakeFiles/agent_ffi_starter.dir
+D:/Ajna/practice_agent__ffi/cpp_skeleton/build/CMakeFiles/ALL_BUILD.dir
+D:/Ajna/practice_agent__ffi/cpp_skeleton/build/CMakeFiles/ZERO_CHECK.dir

@@ -1,0 +1,22 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Project ToolsVersion="17.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup>
+    <ClCompile Include="D:\Ajna\practice_agent__ffi\cpp_skeleton\src\main.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="D:\Ajna\practice_agent__ffi\cpp_skeleton\src\two_agent_goal_demo.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="D:\Ajna\practice_agent__ffi\cpp_skeleton\src\local_mediator_demo.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+  </ItemGroup>
+  <ItemGroup>
+    <CustomBuild Include="D:\Ajna\practice_agent__ffi\cpp_skeleton\CMakeLists.txt" />
+  </ItemGroup>
+  <ItemGroup>
+    <Filter Include="Source Files">
+      <UniqueIdentifier>{AB051DC4-2D57-3047-A4F7-EB5A7AB4DFC6}</UniqueIdentifier>
+    </Filter>
+  </ItemGroup>
+</Project>

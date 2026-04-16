@@ -1,0 +1,279 @@
+diff --git a/AjnaCore/services/wallet/browser_sync_service.h b/AjnaCore/services/wallet/browser_sync_service.h
+index 3ef2c53..0000000 100644
+--- a/AjnaCore/services/wallet/browser_sync_service.h
++++ b/AjnaCore/services/wallet/browser_sync_service.h
+@@ -287,6 +287,10 @@ class BrowserSyncService : public SyncBridgeManager::Observer,
+   bool SendPartnerRequestNow(WalletFFIBridge* bridge,
+                              const std::string& connection_id,
+                              const std::string& device_name,
+                              const std::string& device_type);
+   void FlushPendingPartnerRequests();
+   void SchedulePendingPartnerRequestFlush();
++  void ReconcilePersistedSyncPartners();
++  bool EnsureSyncPartnerRegistered(
++      const ConnectionInfo& connection,
++      std::set<std::string>* known_partner_ids = nullptr);
++  std::optional<ConnectionInfo> FindPersistedSyncConnection(
++      const std::string& connection_id) const;
+ 
+   // Enqueue a local change for debounced push to partners.
+   void EnqueueChange(const std::string& change_json);
+diff --git a/AjnaCore/services/wallet/browser_sync_service.cc b/AjnaCore/services/wallet/browser_sync_service.cc
+index 88246e5..0000000 100644
+--- a/AjnaCore/services/wallet/browser_sync_service.cc
++++ b/AjnaCore/services/wallet/browser_sync_service.cc
+@@ -89,6 +89,51 @@ std::string GetSyncConnectionDisplayName(const ConnectionInfo& connection) {
+ 
+   return SyncBridgeManager::kSyncInvitationLabel;
+ }
++
++std::string GetDefaultSyncTypesJson() {
++  base::Value::List default_types;
++  for (std::string_view type :
++       {"Bookmarks", "History", "OpenTabs", "ReadingList", "Settings"}) {
++    default_types.Append(std::string(type));
++  }
++
++  std::string json;
++  base::JSONWriter::Write(base::Value(std::move(default_types)), &json);
++  return json;
++}
++
++std::string GetConfiguredSyncTypesJson(PrefService* prefs) {
++  if (!prefs) {
++    return GetDefaultSyncTypesJson();
++  }
++
++  const std::string types_json = prefs->GetString(kPrefSyncEnabledTypes);
++  auto parsed = base::JSONReader::Read(types_json, base::JSON_PARSE_RFC);
++  if (parsed && parsed->is_list()) {
++    return types_json;
++  }
++
++  return GetDefaultSyncTypesJson();
++}
++
++std::string GuessSyncConnectionDeviceType(const ConnectionInfo& connection) {
++  const std::string label = base::ToLowerASCII(connection.their_label);
++  if (label.find("android") != std::string::npos ||
++      label.find("phone") != std::string::npos ||
++      label.find("pixel") != std::string::npos) {
++    return "android";
++  }
++
++  if (label.find("iphone") != std::string::npos ||
++      label.find("ipad") != std::string::npos ||
++      label.find("ios") != std::string::npos) {
++    return "ios";
++  }
++
++  return "desktop";
++}
++
++std::set<std::string> ExtractSyncPartnerIds(
++    const std::optional<std::string>& partners_json) {
++  std::set<std::string> partner_ids;
++  if (!partners_json) {
++    return partner_ids;
++  }
++
++  auto parsed = base::JSONReader::Read(*partners_json, base::JSON_PARSE_RFC);
++  if (!parsed || !parsed->is_list()) {
++    return partner_ids;
++  }
++
++  for (const auto& item : parsed->GetList()) {
++    if (!item.is_dict()) {
++      continue;
++    }
++    if (const auto* connection_id = item.GetDict().FindString("connection_id")) {
++      partner_ids.insert(*connection_id);
++    }
++  }
++
++  return partner_ids;
++}
+ 
+ bool HasRequestedDataType(const std::vector<std::string>& requested_types,
+                           std::string_view data_type) {
+@@ -313,6 +358,10 @@ void BrowserSyncService::OnSyncConnectionsChanged() {
+     return;
+   }
+ 
++  if (initialized_) {
++    ReconcilePersistedSyncPartners();
++  }
++
+   for (auto& observer : observers_) {
+     observer.OnSyncStateChanged(initialized_);
+   }
+@@ -405,6 +454,7 @@ void BrowserSyncService::Initialize() {
+   }
+ 
+   initialized_ = true;
++  ReconcilePersistedSyncPartners();
+   LOG(INFO) << "[BrowserSyncService] Initialization complete";
+ 
+   // Notify observers that sync is ready ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â the UI retries invitation creation.
+@@ -478,20 +528,27 @@ void BrowserSyncService::AcceptPartnerRequest(
+     return;
+   }
+ 
+-  // Mark the connection as a sync partner.
+-  std::string device_name =
+-      profile_->GetPrefs()->GetString(kPrefSyncDeviceName);
++  std::string device_name;
++  std::string device_type = "desktop";
++
++  auto pending_request_it = std::find_if(
++      pending_requests_.begin(), pending_requests_.end(),
++      [&](const PendingPartnerRequest& request) {
++        return request.connection_id == connection_id;
++      });
++  if (pending_request_it != pending_requests_.end()) {
++    device_name = pending_request_it->device_name;
++    if (!pending_request_it->device_type.empty()) {
++      device_type = pending_request_it->device_type;
++    }
++  } else if (auto connection = FindPersistedSyncConnection(connection_id)) {
++    device_name = GetSyncConnectionDisplayName(*connection);
++    device_type = GuessSyncConnectionDeviceType(*connection);
++  }
+   if (device_name.empty()) {
+-    device_name = "Ajna Browser";
++    device_name = SyncBridgeManager::kSyncInvitationLabel;
+   }
+ 
+-  std::string enabled_types =
+-      profile_->GetPrefs()->GetString(kPrefSyncEnabledTypes);
++  const std::string enabled_types =
++      GetConfiguredSyncTypesJson(profile_->GetPrefs());
+ 
+   auto result = bridge->SyncMarkPartner(connection_id, device_name,
+-                                        "desktop", enabled_types);
++                                        device_type, enabled_types);
+   if (result) {
+     LOG(INFO) << "[BrowserSyncService] Accepted partner: " << connection_id;
+@@ -507,7 +564,7 @@ void BrowserSyncService::AcceptPartnerRequest(
+     SyncPartner partner;
+     partner.connection_id = connection_id;
+-    // Try to extract device name from the pending request.
+-    partner.device_name = "Paired Device";
+-    partner.device_type = "desktop";
++    partner.device_name = device_name;
++    partner.device_type = device_type;
+     for (auto& obs : observers_) {
+       obs.OnSyncPartnerAdded(partner);
+     }
+@@ -1770,15 +1827,93 @@ void BrowserSyncService::PushChangesToConnection(
+     return;
+   }
+ 
+-  auto result = bridge->SyncPushChanges(connection_id, changes_json);
++  auto result = bridge->SyncPushChanges(connection_id, changes_json);
+   if (result) {
+     LOG(INFO) << "[BrowserSyncService] Pushed changes to connection "
+               << connection_id;
+-  } else {
+-    LOG(WARNING) << "[BrowserSyncService] Failed to push to connection "
+-                 << connection_id << ": " << bridge->GetLastError();
++    return;
+   }
++
++  std::string error = bridge->GetLastError();
++  if (error.find("Partner not found") != std::string::npos) {
++    auto connection = FindPersistedSyncConnection(connection_id);
++    if (connection && EnsureSyncPartnerRegistered(*connection)) {
++      result = bridge->SyncPushChanges(connection_id, changes_json);
++      if (result) {
++        LOG(INFO) << "[BrowserSyncService] Recovered missing sync partner and "
++                     "pushed changes to connection "
++                  << connection_id;
++        return;
++      }
++      error = bridge->GetLastError();
++    }
++  }
++
++  LOG(WARNING) << "[BrowserSyncService] Failed to push to connection "
++               << connection_id << ": " << error;
+ }
+ 
+ std::vector<std::string> BrowserSyncService::GetEnabledDataTypes() const {
+@@ -1795,6 +1930,68 @@ std::vector<std::string> BrowserSyncService::GetEnabledDataTypes() const {
+   }
+   return result;
+ }
++
++void BrowserSyncService::ReconcilePersistedSyncPartners() {
++  auto* bridge = GetSyncBridge();
++  auto* sync_manager = SyncBridgeManager::FindForProfile(profile_);
++  if (!bridge || !sync_manager) {
++    return;
++  }
++
++  std::set<std::string> known_partner_ids =
++      ExtractSyncPartnerIds(bridge->SyncGetPartners());
++  for (const auto& connection : sync_manager->GetSyncConnections()) {
++    EnsureSyncPartnerRegistered(connection, &known_partner_ids);
++  }
++}
++
++bool BrowserSyncService::EnsureSyncPartnerRegistered(
++    const ConnectionInfo& connection,
++    std::set<std::string>* known_partner_ids) {
++  if (connection.id.empty() ||
++      !IsCompletedSyncConnectionState(connection.state)) {
++    return false;
++  }
++
++  if (known_partner_ids && known_partner_ids->contains(connection.id)) {
++    return true;
++  }
++
++  auto* bridge = GetSyncBridge();
++  if (!bridge) {
++    return false;
++  }
++
++  const std::string device_name = GetSyncConnectionDisplayName(connection);
++  const std::string device_type = GuessSyncConnectionDeviceType(connection);
++  const std::string enabled_types_json =
++      GetConfiguredSyncTypesJson(profile_ ? profile_->GetPrefs() : nullptr);
++
++  if (!bridge->SyncMarkPartner(connection.id, device_name, device_type,
++                               enabled_types_json)) {
++    LOG(WARNING) << "[BrowserSyncService] Failed to recover sync partner "
++                    "from connection "
++                 << connection.id << ": " << bridge->GetLastError();
++    return false;
++  }
++
++  if (known_partner_ids) {
++    known_partner_ids->insert(connection.id);
++  }
++
++  LOG(INFO) << "[BrowserSyncService] Recovered sync partner from connection "
++            << connection.id << " label=" << device_name;
++  return true;
++}
++
++std::optional<ConnectionInfo> BrowserSyncService::FindPersistedSyncConnection(
++    const std::string& connection_id) const {
++  auto* sync_manager = SyncBridgeManager::FindForProfile(profile_);
++  if (!sync_manager) {
++    return std::nullopt;
++  }
++
++  for (const auto& connection : sync_manager->GetSyncConnections()) {
++    if (connection.id == connection_id) {
++      return connection;
++    }
++  }
++
++  return std::nullopt;
++}
+ 
+ // =============================================================================
+ // Apply Incoming Changes
+

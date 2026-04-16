@@ -1,0 +1,13 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Project ToolsVersion="17.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup>
+    <CustomBuild Include="D:\Ajna\practice_agent__ffi\cpp_skeleton\build\CMakeFiles\d1b3a5d93d2881923ff5c41097c00047\generate.stamp.rule">
+      <Filter>CMake Rules</Filter>
+    </CustomBuild>
+  </ItemGroup>
+  <ItemGroup>
+    <Filter Include="CMake Rules">
+      <UniqueIdentifier>{61D0C121-C406-3A23-A1C2-116D38C06A40}</UniqueIdentifier>
+    </Filter>
+  </ItemGroup>
+</Project>
